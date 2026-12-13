@@ -1,140 +1,245 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Armchair, Clock3, Plus, Scissors, Trash2, UsersRound } from '@lucide/vue';
-import { sampleSettings } from '../demo';
+import { api, apiMessage, bearer, expectObject } from '../api';
+import { demoTeam, sampleSettings } from '../demo';
 import OpeningHoursSettings from '../components/OpeningHoursSettings.vue';
-import { useWorkspaceStore } from '../stores/workspace';
 import { useSessionStore } from '../stores/session';
+import { useWorkspaceStore } from '../stores/workspace';
 
 const store = useWorkspaceStore();
 const session = useSessionStore();
-const settings = ref(sampleSettings());
 const tab = ref('hours');
-const chairName = ref('');
-const shift = ref({ barber: '', day: 'Monday', start: '09:00', end: '17:00' });
-const service = ref({ name: '', minutes: 30, price: 10 });
+const items = ref([]);
+const version = ref(0);
+const loaded = ref(false);
+const loading = ref(false);
+const saving = ref(false);
+const stale = ref(false);
 const notice = ref('');
 const error = ref('');
+const reload = ref(0);
+let request;
+
 const tabs = [
     { key: 'hours', label: 'Opening hours', icon: Clock3 },
-    { key: 'shifts', label: 'Shifts', icon: UsersRound },
-    { key: 'chairs', label: 'Chairs', icon: Armchair },
-    { key: 'services', label: 'Services', icon: Scissors },
+    { key: 'shifts', label: 'Shifts', item: 'shift', icon: UsersRound },
+    { key: 'chairs', label: 'Chairs', item: 'chair', icon: Armchair },
+    { key: 'services', label: 'Services', item: 'service', icon: Scissors },
 ];
 
-function key() {
-    return 'barber-staff-demo-settings:' + (session.preview ? 'preview:' : 'live:') + store.shopId;
+const selected = computed(() => tabs.find(item => item.key === tab.value));
+const barbers = computed(() => store.team.filter(member => member.role === 'barber'));
+const weekdays = sampleSettings().hours.map(({ day }) => day);
+const endpoint = computed(() => '/shops/' + store.shopId + '/settings/' + tab.value);
+const previewKey = computed(() => 'barber-staff-settings-preview:' + store.shopId + ':' + tab.value);
+
+function demoItems(section) {
+    const items = sampleSettings()[section];
+    if (section !== 'shifts') return items.map(({ id, ...item }) => item);
+
+    return items.map(({ barber, day, start, end }) => ({
+        barber_id: demoTeam.find(member => member.name === barber)?.id,
+        day: day.toLowerCase(),
+        start,
+        end,
+    }));
 }
 
-watch(() => store.shopId, () => {
+function apply(value) {
+    const data = expectObject(value);
+    if (!Array.isArray(data.items) || !Number.isInteger(data.version)) {
+        throw new Error('Laravel returned invalid shop settings.');
+    }
+
+    items.value = data.items;
+    version.value = data.version;
+}
+
+function showError(failure) {
+    if (failure.response?.status === 401) session.clear();
+    else error.value = apiMessage(failure);
+}
+
+watch([tab, () => store.shopId, reload], async ([section, shopId], _, onCleanup) => {
+    items.value = [];
     notice.value = '';
     error.value = '';
+    loaded.value = false;
+    loading.value = false;
+    saving.value = false;
+    stale.value = false;
+    if (section === 'hours' || shopId == null) return;
+
+    const controller = new AbortController();
+    request = controller;
+    onCleanup(() => controller.abort());
+    loading.value = true;
+
     try {
-        settings.value = { ...sampleSettings(), ...JSON.parse(localStorage.getItem(key())) };
-    } catch {
-        settings.value = sampleSettings();
+        if (session.preview) {
+            const saved = localStorage.getItem(previewKey.value);
+            apply({ items: saved ? JSON.parse(saved) : demoItems(section), version: 0 });
+        } else {
+            const { data } = await api.get(endpoint.value, bearer(session.token, controller.signal));
+            if (controller.signal.aborted) return;
+            apply(expectObject(data).data);
+        }
+        loaded.value = true;
+    } catch (failure) {
+        if (!controller.signal.aborted) showError(failure);
+    } finally {
+        if (!controller.signal.aborted) loading.value = false;
     }
 }, { immediate: true });
 
-function addShift() {
-    if (!shift.value.barber.trim() || !shift.value.start || !shift.value.end
-        || shift.value.start >= shift.value.end) {
-        error.value = 'Enter a barber and an end time after the start time.';
+function add() {
+    const defaults = {
+        chairs: { name: '', active: true },
+        shifts: { barber_id: null, day: 'monday', start: '09:00', end: '17:00' },
+        services: { name: '', minutes: 30, price: 10 },
+    };
+    items.value.push(defaults[tab.value]);
+    notice.value = '';
+}
+
+async function save() {
+    if (saving.value || stale.value) return;
+
+    notice.value = '';
+    error.value = '';
+    if (tab.value === 'shifts' && items.value.some(item => item.end <= item.start)) {
+        error.value = 'A shift must end after it starts.';
         return;
     }
-    settings.value.shifts.push({ id: Date.now(), ...shift.value, barber: shift.value.barber.trim() });
-    shift.value = { barber: '', day: 'Monday', start: '09:00', end: '17:00' };
-    error.value = '';
-    notice.value = '';
-}
 
-function addChair() {
-    if (!chairName.value.trim()) return;
-    settings.value.chairs.push({ id: Date.now(), name: chairName.value.trim(), active: true });
-    chairName.value = '';
-    notice.value = '';
-}
+    const controller = request;
+    saving.value = true;
 
-function addService() {
-    if (!service.value.name.trim()) return;
-    settings.value.services.push({ id: Date.now(), ...service.value, name: service.value.name.trim() });
-    service.value = { name: '', minutes: 30, price: 10 };
-    notice.value = '';
-}
-
-function save() {
-    notice.value = '';
-    error.value = '';
     try {
-        localStorage.setItem(key(), JSON.stringify(settings.value));
-        notice.value = 'Demo settings saved in this browser.';
-    } catch {
-        error.value = 'This browser could not save the demo settings.';
+        if (session.preview) {
+            localStorage.setItem(previewKey.value, JSON.stringify(items.value));
+            notice.value = 'Demo settings saved in this browser.';
+        } else {
+            const { data } = await api.put(
+                endpoint.value,
+                { version: version.value, items: items.value },
+                bearer(session.token, controller.signal),
+            );
+            if (controller.signal.aborted) return;
+            apply(expectObject(data).data);
+            notice.value = selected.value.label + ' saved.';
+        }
+    } catch (failure) {
+        if (!controller.signal.aborted) {
+            stale.value = failure.response?.status === 409;
+            showError(failure);
+        }
+    } finally {
+        if (!controller.signal.aborted) saving.value = false;
     }
 }
 </script>
 
 <template>
     <section class="page-stack">
-        <div class="page-heading"><div><h1>Shop settings</h1><p>Opening hours, shifts, chairs, and services for {{ store.shop.name }}.</p></div></div>
-        <p v-if="tab !== 'hours'" class="demo-notice"><span class="badge" data-status="demo">Demo settings</span> Changes saved here stay in this browser and do not affect Laravel’s booking availability.</p>
+        <div class="page-heading">
+            <div>
+                <h1>Shop settings</h1>
+                <p>Opening hours, shifts, chairs, and services for {{ store.shop.name }}.</p>
+            </div>
+        </div>
 
         <nav class="settings-tabs" aria-label="Shop settings sections">
-            <button v-for="item in tabs" :key="item.key" class="button secondary" :aria-pressed="tab === item.key" @click="tab = item.key">
+            <button v-for="item in tabs" :key="item.key" type="button" class="button secondary"
+                    :aria-pressed="tab === item.key" :disabled="saving" @click="tab = item.key">
                 <component :is="item.icon" :size="17" /> {{ item.label }}
             </button>
         </nav>
 
         <OpeningHoursSettings v-if="tab === 'hours'" :key="store.shopId" />
 
-        <div v-else-if="tab === 'shifts'" class="panel settings-panel">
-            <div class="section-heading"><div><h2>Staff shifts</h2><p>Preview working hours for individual barbers.</p></div></div>
-            <div v-for="(item, index) in settings.shifts" :key="item.id" class="setting-row">
-                <strong>{{ item.barber }}</strong>
-                <span>{{ item.day }} · {{ item.start }}–{{ item.end }}</span>
-                <button class="icon-button" :aria-label="'Remove shift for ' + item.barber" @click="settings.shifts.splice(index, 1)"><Trash2 :size="17" /></button>
+        <form v-else class="panel settings-panel" :aria-busy="loading || saving" @submit.prevent="save">
+            <div class="section-heading">
+                <div>
+                    <h2>{{ selected.label }}</h2>
+                    <p v-if="session.preview">Demo settings are saved in this browser.</p>
+                </div>
             </div>
-            <form class="inline-form" @submit.prevent="addShift">
-                <label class="field-label grow">Barber name<input v-model="shift.barber" class="field" required maxlength="100"></label>
-                <label class="field-label">Day<select v-model="shift.day" class="field">
-                    <option v-for="day in settings.hours" :key="day.day">{{ day.day }}</option>
-                </select></label>
-                <label class="field-label">Start<input v-model="shift.start" class="field" type="time" required></label>
-                <label class="field-label">End<input v-model="shift.end" class="field" type="time" required></label>
-                <button class="button secondary" type="submit"><Plus :size="17" /> Add shift</button>
-            </form>
-        </div>
 
-        <div v-else-if="tab === 'chairs'" class="panel settings-panel">
-            <div class="section-heading"><div><h2>Chairs</h2><p>Preview the chairs available at this shop.</p></div></div>
-            <div v-for="(chair, index) in settings.chairs" :key="chair.id" class="setting-row">
-                <strong>{{ chair.name }}</strong>
-                <label class="check-label"><input v-model="chair.active" type="checkbox"> Available</label>
-                <button class="icon-button" :aria-label="'Remove ' + chair.name" @click="settings.chairs.splice(index, 1)"><Trash2 :size="17" /></button>
-            </div>
-            <form class="inline-form" @submit.prevent="addChair">
-                <label class="field-label grow">Chair name<input v-model="chairName" class="field" required maxlength="100"></label>
-                <button class="button secondary" type="submit"><Plus :size="17" /> Add chair</button>
-            </form>
-        </div>
+            <p v-if="loading" role="status">Loading {{ selected.label.toLowerCase() }}…</p>
+            <p v-if="error" class="error-message" role="alert">{{ error }}</p>
+            <p v-if="notice" class="success-message" role="status">{{ notice }}</p>
 
-        <div v-else class="panel settings-panel">
-            <div class="section-heading"><div><h2>Services</h2><p>Preview service names, duration and prices in USD.</p></div></div>
-            <div v-for="(item, index) in settings.services" :key="item.id" class="setting-row">
-                <strong>{{ item.name }}</strong>
-                <span>{{ item.minutes }} min · USD {{ item.price }}</span>
-                <button class="icon-button" :aria-label="'Remove ' + item.name" @click="settings.services.splice(index, 1)"><Trash2 :size="17" /></button>
-            </div>
-            <form class="inline-form" @submit.prevent="addService">
-                <label class="field-label grow">Service name<input v-model="service.name" class="field" required maxlength="100"></label>
-                <label class="field-label">Minutes<input v-model.number="service.minutes" class="field short-field" type="number" min="1" required></label>
-                <label class="field-label">USD<input v-model.number="service.price" class="field short-field" type="number" min="0" step="0.01" required></label>
-                <button class="button secondary" type="submit"><Plus :size="17" /> Add service</button>
-            </form>
-        </div>
+            <button v-if="!loading && (!loaded || stale)" class="button secondary" type="button" @click="reload++">
+                {{ stale ? 'Reload latest settings' : 'Retry' }}
+            </button>
 
-        <p v-if="tab !== 'hours' && error" class="error-message" role="alert">{{ error }}</p>
-        <p v-if="tab !== 'hours' && notice" class="success-message" role="status">{{ notice }}</p>
-        <div v-if="tab !== 'hours'"><button class="button primary" @click="save">Save demo settings</button></div>
+            <fieldset v-if="loaded" class="m-0 min-w-0 border-0 p-0" :disabled="saving || stale">
+                <p v-if="!items.length" class="muted">No {{ selected.label.toLowerCase() }} added yet.</p>
+                <p v-if="tab === 'shifts' && store.teamError" class="error-message">{{ store.teamError }}</p>
+                <p v-else-if="tab === 'shifts' && !store.loading && !barbers.length" class="muted">
+                    Add a barber to this shop before setting up shifts.
+                </p>
+
+                <div v-for="(item, index) in items" :key="index" class="inline-form mb-3">
+                    <template v-if="tab === 'chairs'">
+                        <label class="field-label grow">
+                            Chair name
+                            <input v-model.trim="item.name" class="field" maxlength="100" required>
+                        </label>
+                        <label class="check-label"><input v-model="item.active" type="checkbox"> Active</label>
+                    </template>
+
+                    <template v-else-if="tab === 'shifts'">
+                        <label class="field-label grow">
+                            Barber
+                            <select v-model="item.barber_id" class="field" required>
+                                <option :value="null" disabled>Select a barber</option>
+                                <option v-if="item.barber_id && !barbers.some(barber => barber.id === Number(item.barber_id))"
+                                        :value="item.barber_id" disabled>Barber #{{ item.barber_id }}</option>
+                                <option v-for="barber in barbers" :key="barber.id" :value="barber.id">{{ barber.name }}</option>
+                            </select>
+                        </label>
+                        <label class="field-label">
+                            Day
+                            <select v-model="item.day" class="field">
+                                <option v-for="day in weekdays" :key="day" :value="day.toLowerCase()">{{ day }}</option>
+                            </select>
+                        </label>
+                        <label class="field-label">Starts at<input v-model="item.start" class="field" type="time" required></label>
+                        <label class="field-label">Ends at<input v-model="item.end" class="field" type="time" required></label>
+                    </template>
+
+                    <template v-else>
+                        <label class="field-label grow">
+                            Service name
+                            <input v-model.trim="item.name" class="field" maxlength="100" required>
+                        </label>
+                        <label class="field-label">Minutes
+                            <input v-model.number="item.minutes" class="field short-field" type="number" min="1" max="1440" required>
+                        </label>
+                        <label class="field-label">Price (USD)
+                            <input v-model.number="item.price" class="field short-field" type="number" min="0" max="99999.99" step="0.01" required>
+                        </label>
+                    </template>
+
+                    <button type="button" class="icon-button" :aria-label="'Remove ' + selected.item + ' ' + (index + 1)"
+                            @click="items.splice(index, 1); notice = ''">
+                        <Trash2 :size="17" />
+                    </button>
+                </div>
+
+                <div class="inline-form mt-4">
+                    <button type="button" class="button secondary"
+                            :disabled="items.length >= 100 || (tab === 'shifts' && !barbers.length)" @click="add">
+                        <Plus :size="17" /> Add {{ selected.item }}
+                    </button>
+                    <button class="button primary" type="submit">
+                        {{ saving ? 'Saving…' : 'Save ' + selected.label.toLowerCase() }}
+                    </button>
+                </div>
+            </fieldset>
+        </form>
     </section>
 </template>
