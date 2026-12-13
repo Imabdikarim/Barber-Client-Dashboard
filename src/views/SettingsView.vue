@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue';
 import { Armchair, Clock3, Plus, Scissors, Trash2, UsersRound } from '@lucide/vue';
 import { sampleSettings } from '../demo';
+import OpeningHoursSettings from '../components/OpeningHoursSettings.vue';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useSessionStore } from '../stores/session';
 
@@ -64,10 +65,6 @@ function addService() {
 function save() {
     notice.value = '';
     error.value = '';
-    if (settings.value.hours.some(row => row.open && (!row.start || !row.end || row.start >= row.end))) {
-        error.value = 'Every open day needs a closing time after its opening time.';
-        return;
-    }
     try {
         localStorage.setItem(key(), JSON.stringify(settings.value));
         notice.value = 'Demo settings saved in this browser.';
@@ -80,7 +77,7 @@ function save() {
 <template>
     <section class="page-stack">
         <div class="page-heading"><div><h1>Shop settings</h1><p>Opening hours, shifts, chairs, and services for {{ store.shop.name }}.</p></div></div>
-        <p class="demo-notice"><span class="badge" data-status="demo">Demo settings</span> Changes saved here stay in this browser and do not affect Laravel’s booking availability.</p>
+        <p v-if="tab !== 'hours'" class="demo-notice"><span class="badge" data-status="demo">Demo settings</span> Changes saved here stay in this browser and do not affect Laravel’s booking availability.</p>
 
         <nav class="settings-tabs" aria-label="Shop settings sections">
             <button v-for="item in tabs" :key="item.key" class="button secondary" :aria-pressed="tab === item.key" @click="tab = item.key">
@@ -88,15 +85,7 @@ function save() {
             </button>
         </nav>
 
-        <div v-if="tab === 'hours'" class="panel settings-panel">
-            <div class="section-heading"><div><h2>Opening hours</h2><p>Set the times you want to preview.</p></div></div>
-            <div v-for="day in settings.hours" :key="day.day" class="hours-row">
-                <strong>{{ day.day }}</strong>
-                <label class="check-label"><input v-model="day.open" type="checkbox"> Open</label>
-                <label class="field-label"><span class="sr-only">{{ day.day }} opening time</span><input v-model="day.start" class="field" type="time" :disabled="!day.open"></label>
-                <label class="field-label"><span class="sr-only">{{ day.day }} closing time</span><input v-model="day.end" class="field" type="time" :disabled="!day.open"></label>
-            </div>
-        </div>
+        <OpeningHoursSettings v-if="tab === 'hours'" :key="store.shopId" />
 
         <div v-else-if="tab === 'shifts'" class="panel settings-panel">
             <div class="section-heading"><div><h2>Staff shifts</h2><p>Preview working hours for individual barbers.</p></div></div>
@@ -144,8 +133,8 @@ function save() {
             </form>
         </div>
 
-        <p v-if="error" class="error-message" role="alert">{{ error }}</p>
-        <p v-if="notice" class="success-message" role="status">{{ notice }}</p>
-        <div><button class="button primary" @click="save">Save demo settings</button></div>
+        <p v-if="tab !== 'hours' && error" class="error-message" role="alert">{{ error }}</p>
+        <p v-if="tab !== 'hours' && notice" class="success-message" role="status">{{ notice }}</p>
+        <div v-if="tab !== 'hours'"><button class="button primary" @click="save">Save demo settings</button></div>
     </section>
 </template>
