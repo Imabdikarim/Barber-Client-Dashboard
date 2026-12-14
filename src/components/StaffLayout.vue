@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { CalendarDays, ChevronDown, LayoutDashboard, LogOut, Menu, RefreshCw, Scissors, Settings2, Store, Users, X ,UserRound} from '@lucide/vue';
+import { CalendarDays, ChevronDown, LayoutDashboard, LogOut, Menu, RefreshCw, Scissors, Settings2, Store, UserRound, Users, X } from '@lucide/vue';
 import { useSessionStore } from '../stores/session';
 import { useWorkspaceStore } from '../stores/workspace';
 import { apiMessage } from '../api';
@@ -17,11 +17,12 @@ const signingOut = ref(false);
 const navigation = computed(() => [
     { name: 'overview', label: 'Overview', icon: LayoutDashboard },
     { name: 'appointments', label: 'Appointments', icon: CalendarDays },
-    { name: 'profile', label: 'Profile', icon: UserRound },
     ...(workspace.isOwner ? [
         { name: 'team', label: 'Team', icon: Users },
+        { name: 'online-bookings', label: 'Online bookings', icon: CalendarDays },
         { name: 'settings', label: 'Shop settings', icon: Settings2 },
     ] : []),
+    { name: 'profile', label: 'Profile', icon: UserRound },
 ]);
 const initials = computed(() => session.user?.name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('') || 'BS');
 const position = computed(() => workspace.shop?.role === 'owner' ? 'Shop owner' : workspace.shop ? 'Barber' : 'Staff');
