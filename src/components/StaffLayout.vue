@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { CalendarDays, ChevronDown, LayoutDashboard, LogOut, Menu, RefreshCw, Scissors, Settings2, Store, Users, X } from '@lucide/vue';
+import { CalendarDays, ChevronDown, LayoutDashboard, LogOut, Menu, RefreshCw, Scissors, Settings2, Store, Users, X ,UserRound} from '@lucide/vue';
 import { useSessionStore } from '../stores/session';
 import { useWorkspaceStore } from '../stores/workspace';
 import { apiMessage } from '../api';
@@ -17,6 +17,7 @@ const signingOut = ref(false);
 const navigation = computed(() => [
     { name: 'overview', label: 'Overview', icon: LayoutDashboard },
     { name: 'appointments', label: 'Appointments', icon: CalendarDays },
+    { name: 'profile', label: 'Profile', icon: UserRound },
     ...(workspace.isOwner ? [
         { name: 'team', label: 'Team', icon: Users },
         { name: 'settings', label: 'Shop settings', icon: Settings2 },
