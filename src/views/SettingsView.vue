@@ -12,6 +12,7 @@ const session = useSessionStore();
 const tab = ref('hours');
 const items = ref([]);
 const version = ref(0);
+const customBarbers = ref([]);
 const loaded = ref(false);
 const loading = ref(false);
 const saving = ref(false);
@@ -53,6 +54,7 @@ function apply(value) {
     }
 
     items.value = data.items;
+    customBarbers.value = data.custom_barber_ids ?? [];
     version.value = data.version;
 }
 
@@ -63,6 +65,7 @@ function showError(failure) {
 
 watch([tab, () => store.shopId, reload], async ([section, shopId], _, onCleanup) => {
     items.value = [];
+    customBarbers.value = [];
     notice.value = '';
     error.value = '';
     loaded.value = false;
@@ -79,7 +82,8 @@ watch([tab, () => store.shopId, reload], async ([section, shopId], _, onCleanup)
     try {
         if (session.preview) {
             const saved = localStorage.getItem(previewKey.value);
-            apply({ items: saved ? JSON.parse(saved) : demoItems(section), version: 0 });
+            const preview = saved ? JSON.parse(saved) : demoItems(section);
+            apply(Array.isArray(preview) ? { items: preview, version: 0 } : preview);
         } else {
             const { data } = await api.get(endpoint.value, bearer(session.token, controller.signal));
             if (controller.signal.aborted) return;
@@ -96,7 +100,7 @@ watch([tab, () => store.shopId, reload], async ([section, shopId], _, onCleanup)
 function add() {
     const defaults = {
         chairs: { name: '', active: true },
-        shifts: { barber_id: null, day: 'monday', start: '09:00', end: '17:00' },
+        shifts: { barber_id: null, day: 'monday', mode: 'custom', start: '09:00', end: '17:00', ends_next_day: false },
         services: { name: '', minutes: 30, price: 10 },
     };
     items.value.push(defaults[tab.value]);
@@ -108,22 +112,34 @@ async function save() {
 
     notice.value = '';
     error.value = '';
-    if (tab.value === 'shifts' && items.value.some(item => item.end <= item.start)) {
-        error.value = 'A shift must end after it starts.';
-        return;
+    if (tab.value === 'shifts') {
+        const invalid = items.value.find(item => item.mode !== 'off' && (item.ends_next_day
+            ? item.end >= item.start
+            : item.end <= item.start));
+
+        if (invalid) {
+            error.value = invalid.ends_next_day
+                ? 'An overnight shift must be shorter than 24 hours.'
+                : 'Choose a later end time or select Ends next day.';
+            return;
+        }
     }
 
     const controller = request;
+    const payload = { version: version.value, items: items.value };
+    if (tab.value === 'shifts') {
+        payload.custom_barber_ids = customBarbers.value.filter(id => barbers.value.some(barber => barber.id === id));
+    }
     saving.value = true;
 
     try {
         if (session.preview) {
-            localStorage.setItem(previewKey.value, JSON.stringify(items.value));
+            localStorage.setItem(previewKey.value, JSON.stringify(payload));
             notice.value = 'Demo settings saved in this browser.';
         } else {
             const { data } = await api.put(
                 endpoint.value,
-                { version: version.value, items: items.value },
+                payload,
                 bearer(session.token, controller.signal),
             );
             if (controller.signal.aborted) return;
@@ -176,7 +192,15 @@ async function save() {
             </button>
 
             <fieldset v-if="loaded" class="m-0 min-w-0 border-0 p-0" :disabled="saving || stale">
-                <p v-if="!items.length" class="muted">No {{ selected.label.toLowerCase() }} added yet.</p>
+                <div v-if="tab === 'shifts' && barbers.length" class="mb-4">
+                    <h3>Default hours</h3>
+                    <p class="muted mb-2">Barbers follow shop opening hours unless their schedule is custom. Add an Off entry for a regular day off.</p>
+                    <label v-for="barber in barbers" :key="barber.id" class="check-label mb-2">
+                        <input v-model="customBarbers" :value="barber.id" type="checkbox">
+                        Custom schedule only for {{ barber.name }}
+                    </label>
+                </div>
+                <p v-if="!items.length" class="muted">{{ tab === 'shifts' ? 'No custom shifts or days off.' : 'No ' + selected.label.toLowerCase() + ' added yet.' }}</p>
                 <p v-if="tab === 'shifts' && store.teamError" class="error-message">{{ store.teamError }}</p>
                 <p v-else-if="tab === 'shifts' && !store.loading && !barbers.length" class="muted">
                     Add a barber to this shop before setting up shifts.
@@ -207,8 +231,21 @@ async function save() {
                                 <option v-for="day in weekdays" :key="day" :value="day.toLowerCase()">{{ day }}</option>
                             </select>
                         </label>
-                        <label class="field-label">Starts at<input v-model="item.start" class="field" type="time" required></label>
-                        <label class="field-label">Ends at<input v-model="item.end" class="field" type="time" required></label>
+                        <label class="field-label">
+                            Schedule
+                            <select class="field" :value="item.mode ?? 'custom'" @change="item.mode = $event.target.value">
+                                <option value="custom">Custom hours</option>
+                                <option value="off">Off</option>
+                            </select>
+                        </label>
+                        <template v-if="item.mode !== 'off'">
+                            <label class="field-label">Starts at<input v-model="item.start" class="field" type="time" required></label>
+                            <label class="field-label">Ends at<input v-model="item.end" class="field" type="time" required></label>
+                            <label class="check-label">
+                                <input v-model="item.ends_next_day" type="checkbox">
+                                Ends next day
+                            </label>
+                        </template>
                     </template>
 
                     <template v-else>
