@@ -1,17 +1,31 @@
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { api, apiMessage, bearer } from '../api';
+import ReceiptPreview from '../components/ReceiptPreview.vue';
 import { useSessionStore } from '../stores/session';
 import { useWorkspaceStore } from '../stores/workspace';
+
+const props = defineProps({
+    section: { type: String, required: true },
+});
+
+const title = computed(() => ({
+    settings: 'Booking settings',
+    invite: 'Invite a customer',
+    reviews: 'Payment and reschedule reviews',
+})[props.section]);
 
 const session = useSessionStore();
 const workspace = useWorkspaceStore();
 const settings = ref(null);
 const rows = ref([]);
+const reviewsVersion = ref(0);
 const email = ref('');
 const error = ref('');
 const notice = ref('');
 const busy = ref(false);
+const loaded = ref(false);
+const reload = ref(0);
 const page = ref(1);
 const hasMore = ref(false);
 const reject = ref(null);
@@ -23,7 +37,7 @@ function report(failure) {
     else error.value = apiMessage(failure);
 }
 
-watch(() => workspace.shopId, async (id, _, onCleanup) => {
+watch([() => workspace.shopId, () => props.section, reload], async ([id, section], _, onCleanup) => {
     settings.value = null;
     rows.value = [];
     email.value = '';
@@ -32,6 +46,10 @@ watch(() => workspace.shopId, async (id, _, onCleanup) => {
     error.value = '';
     notice.value = '';
     busy.value = false;
+    loaded.value = false;
+    page.value = 1;
+    hasMore.value = false;
+
     if (session.preview || id == null) return;
 
     const controller = new AbortController();
@@ -40,10 +58,20 @@ watch(() => workspace.shopId, async (id, _, onCleanup) => {
 
     try {
         busy.value = true;
-        const { data } = await api.get('/shops/' + id + '/booking-settings', bearer(session.token, controller.signal));
-        if (controller.signal.aborted) return;
-        settings.value = data.data;
-        await loadReviews(current, 1);
+
+        if (section === 'reviews') {
+            await loadReviews(current, 1);
+        } else {
+            const { data } = await api.get(
+                '/shops/' + id + '/booking-settings',
+                bearer(session.token, controller.signal),
+            );
+
+            if (controller.signal.aborted) return;
+            settings.value = data.data;
+        }
+
+        if (!controller.signal.aborted) loaded.value = true;
     } catch (failure) {
         if (!controller.signal.aborted) report(failure);
     } finally {
@@ -59,6 +87,7 @@ async function loadReviews(context, nextPage = page.value) {
 
     if (!context.controller.signal.aborted) {
         rows.value = data.data;
+        reviewsVersion.value++;
         hasMore.value = Boolean(data.next_page_url);
         page.value = nextPage;
     }
@@ -66,6 +95,7 @@ async function loadReviews(context, nextPage = page.value) {
 
 async function run(action) {
     if (busy.value || !current) return;
+
     const context = current;
     const base = '/shops/' + context.id;
     const auth = bearer(session.token, context.controller.signal);
@@ -105,8 +135,13 @@ function invite() {
 
 function review(row, action) {
     return run(async (base, auth, context) => {
-        await api.patch(base + '/booking-reviews/' + row.id, { action, note: note.value || null }, auth);
+        await api.patch(base + '/booking-reviews/' + row.id, {
+            action,
+            note: note.value || null,
+        }, auth);
+
         if (context.controller.signal.aborted) return;
+
         reject.value = null;
         note.value = '';
         await loadReviews(context);
@@ -117,8 +152,13 @@ function review(row, action) {
 
 function receipt(row) {
     return run(async (base, auth, context) => {
-        const response = await api.get(base + '/booking-reviews/' + row.id + '/receipt', { ...auth, responseType: 'blob' });
+        const response = await api.get(base + '/booking-reviews/' + row.id + '/receipt', {
+            ...auth,
+            responseType: 'blob',
+        });
+
         if (context.controller.signal.aborted) return;
+
         const url = URL.createObjectURL(response.data);
         const link = document.createElement('a');
         link.href = url;
@@ -129,74 +169,131 @@ function receipt(row) {
 }
 
 function format(value, timezone) {
-    return new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: timezone }).format(new Date(value));
+    return new Intl.DateTimeFormat('en-GB', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: timezone,
+    }).format(new Date(value));
 }
 </script>
 
 <template>
-    <section class="page-stack">
-        <div class="page-heading"><h1>Online bookings</h1></div>
+    <section class="page-stack" :aria-busy="busy">
+        <div class="page-heading"><h1>{{ title }}</h1></div>
+
         <p v-if="session.preview" class="panel muted">Sign in as the owner to manage online bookings.</p>
         <p v-if="error" class="error-message" role="alert">{{ error }}</p>
         <p v-if="notice" class="success-message" role="status">{{ notice }}</p>
-        <form v-if="settings" class="panel settings-panel" @submit.prevent="save">
-            <div class="section-heading"><h2>Booking settings</h2></div>
+        <p v-if="busy && !loaded" class="muted" role="status">Loading…</p>
+
+        <div v-if="error && !loaded">
+            <button type="button" class="button secondary" :disabled="busy" @click="reload++">Retry</button>
+        </div>
+
+        <form v-if="section === 'settings' && settings" class="panel settings-panel" @submit.prevent="save">
             <fieldset class="m-0 grid min-w-0 gap-3 border-0 p-0" :disabled="busy">
-                <label class="check-label"><input v-model="settings.booking_listed" type="checkbox"> Show in the public shop directory</label>
+                <label class="check-label">
+                    <input v-model="settings.booking_listed" type="checkbox">
+                    Show in the public shop directory
+                </label>
                 <label class="field-label">
                     Payment instructions
-                    <textarea v-model.trim="settings.payment_instructions" class="field" rows="4" maxlength="2000"
-                              placeholder="Enter the payment provider, account number, and recipient name"></textarea>
+                    <textarea
+                        v-model.trim="settings.payment_instructions"
+                        class="field"
+                        rows="4"
+                        maxlength="2000"
+                        placeholder="Enter the payment provider, account number, and recipient name"
+                    ></textarea>
                 </label>
                 <div><button class="button primary">Save booking settings</button></div>
             </fieldset>
         </form>
 
-        <form v-if="settings" class="panel settings-panel" @submit.prevent="invite">
-            <div class="section-heading"><h2>Invite a customer</h2></div>
-            <label class="field-label mb-3">Booking link<input class="field" readonly :value="settings.booking_url"></label>
+        <form v-if="section === 'invite' && settings" class="panel settings-panel" @submit.prevent="invite">
+            <label class="field-label mb-3">
+                Booking link
+                <input class="field" readonly :value="settings.booking_url">
+            </label>
             <div class="inline-form">
-                <label class="field-label grow">Customer email<input v-model.trim="email" class="field" type="email" required :disabled="busy"></label>
+                <label class="field-label grow">
+                    Customer email
+                    <input v-model.trim="email" class="field" type="email" required :disabled="busy">
+                </label>
                 <button class="button secondary" :disabled="busy">Send booking link</button>
             </div>
         </form>
 
-        <section v-if="settings" class="panel settings-panel">
-            <div class="section-heading">
-                <h2>Payment and reschedule reviews</h2>
-                <button class="button secondary" type="button" :disabled="busy" @click="run((base, auth, context) => loadReviews(context, 1))">Refresh</button>
+        <section v-if="section === 'reviews' && loaded" class="panel settings-panel">
+            <div class="inline-form mb-3">
+                <button class="button secondary" type="button" :disabled="busy"
+                        @click="run((base, auth, context) => loadReviews(context, 1))">
+                    Refresh
+                </button>
             </div>
+
             <p v-if="!rows.length" class="muted">No bookings to review.</p>
 
             <article v-for="row in rows" :key="row.id" class="setting-row">
                 <div>
                     <strong>{{ row.customer_name }} · {{ row.service }}</strong>
                     <p>{{ format(row.starts_at, row.timezone) }} · USD {{ (row.price_cents / 100).toFixed(2) }}</p>
-                    <p>Payment: {{ row.payment_status }}<span v-if="row.payment_reference"> · Reference {{ row.payment_reference }}</span></p>
+                    <p>
+                        Payment: {{ row.payment_status }}
+                        <span v-if="row.payment_reference"> · Reference {{ row.payment_reference }}</span>
+                    </p>
                     <p v-if="row.requested_start">Requested time: {{ format(row.requested_start, row.timezone) }}</p>
                     <p v-if="row.payment_note">{{ row.payment_note }}</p>
                 </div>
+
                 <div class="inline-form">
-                    <button v-if="row.has_receipt" class="button secondary" type="button" :disabled="busy" @click="receipt(row)">Download receipt</button>
+                    <button v-if="row.has_receipt" class="button secondary" type="button" :disabled="busy"
+                            @click="receipt(row)">
+                        Download receipt
+                    </button>
                     <template v-if="row.payment_status === 'submitted'">
-                        <button class="button primary" type="button" :disabled="busy" @click="review(row, 'approve')">Approve payment</button>
-                        <button class="button secondary" type="button" :disabled="busy" @click="reject = row.id; note = ''">Reject payment</button>
+                        <button class="button primary" type="button" :disabled="busy" @click="review(row, 'approve')">
+                            Approve payment
+                        </button>
+                        <button class="button secondary" type="button" :disabled="busy" @click="reject = row.id; note = ''">
+                            Reject payment
+                        </button>
                     </template>
                     <template v-if="row.requested_start">
-                        <button class="button primary" type="button" :disabled="busy" @click="review(row, 'approve_reschedule')">Approve reschedule</button>
-                        <button class="button secondary" type="button" :disabled="busy" @click="review(row, 'reject_reschedule')">Decline reschedule</button>
+                        <button class="button primary" type="button" :disabled="busy" @click="review(row, 'approve_reschedule')">
+                            Approve reschedule
+                        </button>
+                        <button class="button secondary" type="button" :disabled="busy" @click="review(row, 'reject_reschedule')">
+                            Decline reschedule
+                        </button>
                     </template>
                 </div>
+
+                <ReceiptPreview
+                    v-if="row.has_receipt"
+                    :key="reviewsVersion + ':' + row.id"
+                    :shop-id="workspace.shopId"
+                    :appointment-id="row.id"
+                />
+
                 <form v-if="reject === row.id" class="inline-form" @submit.prevent="review(row, 'reject')">
-                    <label class="field-label grow">Reason<input v-model.trim="note" class="field" maxlength="400" required></label>
+                    <label class="field-label grow">
+                        Reason
+                        <input v-model.trim="note" class="field" maxlength="400" required>
+                    </label>
                     <button class="button secondary" :disabled="busy">Submit rejection</button>
                 </form>
             </article>
+
             <div v-if="page > 1 || hasMore" class="inline-form mt-3">
                 <button class="button secondary" type="button" :disabled="busy || page === 1"
-                        @click="run((base, auth, context) => loadReviews(context, page - 1))">Previous</button>
+                        @click="run((base, auth, context) => loadReviews(context, page - 1))">
+                    Previous
+                </button>
                 <button class="button secondary" type="button" :disabled="busy || !hasMore"
-                        @click="run((base, auth, context) => loadReviews(context, page + 1))">Next</button>
+                        @click="run((base, auth, context) => loadReviews(context, page + 1))">
+                    Next
+                </button>
             </div>
         </section>
     </section>
